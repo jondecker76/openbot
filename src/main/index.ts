@@ -128,6 +128,7 @@ import { providerAdminIpcHandlers } from "./ipc/provider-admin-handlers";
 import { providerDetectionIpcHandlers } from "./ipc/provider-detection-handlers";
 import { providerIpcHandlers } from "./ipc/provider-handlers";
 import { referralIpcHandlers } from "./ipc/referral-handlers";
+import { setLocalServerAvailable } from "./ipc/route-to-server";
 import { routineFeedIpcHandlers } from "./ipc/routine-feed-handlers";
 import { routineIpcHandlers } from "./ipc/routine-handlers";
 import { routineResultIpcHandlers } from "./ipc/routine-result-handlers";
@@ -921,6 +922,7 @@ function registerIpcHandlers({
   storageUsage,
   libraryFoldersService,
   dashboardService,
+  dashboardPagesService,
   workflowFoldersService,
   workflowFiles,
   machineAlerts,
@@ -936,6 +938,7 @@ function registerIpcHandlers({
   const getDialogParent = () =>
     windows.getSecondaryWindows().find((window) => window.isFocused()) ?? windowHolder.current;
 
+  setLocalServerAvailable(() => !localServers?.defaultServerDeleted);
   registerIpcGroups({
     ...appIpcHandlers({
       service,
@@ -1024,7 +1027,13 @@ function registerIpcHandlers({
       geminiLive,
       forwardGeminiLiveEvent,
     }),
-    ...accountIpcHandlers({ centralAuth, host, refreshServers: () => remoteServers.requestDirectoryRefresh() }),
+    ...accountIpcHandlers({
+      centralAuth,
+      host,
+      selectedMobileHost: () =>
+        remoteServers.mobileConnectHost() ?? (localServers?.defaultServerDeleted ? null : undefined),
+      refreshServers: () => remoteServers.requestDirectoryRefresh(),
+    }),
     ...skillIpcHandlers({ skills, pluginCatalog, getMainWindow: getDialogParent, translate: language.translate }),
     ...agentFolderIpcHandlers({
       folders: agentFolders,
@@ -1226,6 +1235,7 @@ function registerIpcHandlers({
       storage: storageUsage,
       libraryFolders: libraryFoldersService,
       dashboard: dashboardService,
+      dashboardPages: dashboardPagesService,
       machine: machineAlerts,
       providerRuntimes,
       mailbox,
@@ -1240,6 +1250,7 @@ function registerIpcHandlers({
       sidebarLayout,
       libraryFolders: libraryFoldersService,
       dashboard: dashboardService,
+      dashboardPages: dashboardPagesService,
       sidebarPins,
       host,
       remoteServers,
@@ -1703,9 +1714,18 @@ if (!hasSingleInstanceLock) {
         forwardAccountCreditsChanged: () => forwardAgentEvent(LOCAL_SERVER_ID, { type: "openbot-credits-changed" }),
         prepareForUpdateInstall: ({ staged }) =>
           prepareForUpdateInstall(staged ? SHUTDOWN_DEADLINE_MS : UPDATE_INSTALL_TIMEOUT_MS),
+        restartAfterServerDeletion: () => {
+          if (app.isPackaged) relaunchApp(app, process.argv.slice(1));
+          app.quit();
+        },
         quitting: () => quitStarted,
       });
       services = built;
+      if (built.localServers?.cleanupPending)
+        void dialog.showMessageBox({
+          type: "warning",
+          message: built.language.translate("error.remote.localServerCleanupPending"),
+        });
       windowsGpu.onSoftwareRestart({
         whenIdle: () => {
           const pending = built.updater.getStatus().idleRestart;

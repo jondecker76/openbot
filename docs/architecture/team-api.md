@@ -404,6 +404,11 @@ Tunnel transport is retired. The old public endpoints return `host_update_requir
 
 The desktop client starts each remote connection with `GET /v1/compatibility`. The response contains the host application version, the minimum and maximum Team API protocol versions, and host capabilities. The client selects the highest protocol in the shared range. Application SemVer does not select or reject a protocol.
 
+On a WebRTC connection, the client can put this read into the `auth-complete` sign-in frame
+(`compatibilityRequest`). The host answers it in `auth-confirmed` (`compatibility`) only after the
+client proof and the nonces are correct. A host that does not know the field drops it, and the client
+then makes the read as before. See [Sync in the sign-in step](sync.md#sync-in-the-sign-in-step).
+
 The first released Team API protocol is `1`. All later HTTP requests include `OpenBot-Protocol-Version` and `OpenBot-App-Version`. The event socket uses the `openbot-team-v1` WebSocket subprotocol. A host without the compatibility endpoint is treated as an old host and is blocked. A request without the required protocol headers is treated as an old client and is blocked.
 
 Each protocol has a frozen codec and adapter in `packages/contracts/src/team-protocol`. The v1 HTTP codec owns the fixed route registry and validates JSON requests and responses before the adapter converts current values. Uploads, downloads, and other binary routes use the same negotiated headers and error envelope. The host does not write current service or IPC values directly to the network. Breaking or semantic changes add a new protocol directory and registry entry. A released adapter keeps its original meaning.
@@ -444,6 +449,29 @@ GET, a DELETE, the routine test POST and the remote viewer routes) is in
 WebRTC, the host reads the protocol of an `http.request` from the capability markers. A request
 with no marker comes from a release before v0.7.0, and the host refuses it with status 426 and
 `client_update_required`, as the HTTP gate refuses a request with no protocol header.
+
+Two optional capabilities make the WebRTC traffic smaller. The client sends each of them only when
+the host declares it, and mobile sends neither.
+
+- `capability-session-v1` (`capability-session-v1.ts`): the client sends its full `capabilities`
+  and `absent` lists in one request, then omits them on the next requests of the same connection.
+  The host keeps the last full list of the peer and applies it to a request with no list. A list in
+  a request always wins. A request with `absent` and no `capabilities` gets `protocol_error`. When
+  the host has no list for a peer that declared `capability-session-v1`, it answers 428 with
+  `capabilities_required`. When it has no list at all, it keeps the released 426
+  `client_update_required` answer. The client sends the request again with the full list after
+  either answer. A request that has a body transfer, and a compatibility read, always carry the
+  list. The client forgets that the host has its list when it connects and when it disconnects.
+- `frame-deflate-v1` (`frame-deflate-v1.ts`): frame type 3 is raw deflate of the JSON text, with
+  the same 17-byte header. A peer compresses a frame on the `rpc` and `events` channels only when
+  the other peer declared the capability, the JSON is 1024 bytes or more, and the result is smaller.
+  The receiver inflates it with a bound of 2 MiB. A malformed or larger frame is a protocol error.
+
+The host sends no file bytes inline in binary frames (`inline-file-binary-v1` is not used): deflate
+removes most of the base64 overhead of an inline file. The direct WebSocket of `/v1/events`
+negotiates permessage-deflate (`src/main/team-api/websocket-compression.ts`: messages of 1024 bytes
+or more, level 3, 10 parallel jobs). `scripts/wire-bwr-bench.ts` measures the saved bytes and writes
+`.openbot-build/wire-bwr-bench/report.json`.
 
 ### Server safe mode
 

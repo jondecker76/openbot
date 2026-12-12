@@ -492,8 +492,8 @@ sessions, the revoke trigger) stay on D1 and reach the object through the inline
 ### Add-back cuts
 
 `TRUTH_ADD_BACK_CUTS` (`truth-add-back-cuts.ts`) lowers the main D1 queries that the object source
-adds back. It is `list` in production (from 2026-12-07) and `off` in each test environment of
-`wrangler.jsonc`. The value is `on`, `off`, or a list of
+adds back. It is `list` in production (from 2026-12-07), `list-store` in env.test and `off` in env.preview
+of `wrangler.jsonc`. The value is `on` (all cuts), `off`, or a list of
 cut names separated by commas:
 
 - **`ticket`.** With the object source and `TICKET_TRUTH_MODE` `read`, a session ticket asks the
@@ -564,6 +564,11 @@ cut names separated by commas:
   bookmark, so a request that was just made shows at once and an answered request goes away. When
   AccountLive has no bookmark (a new or evicted object), the read uses the request replica session,
   as with the mode off. `apps/auth-api/scripts/extension-sign-in-list-e2e.ts` checks it.
+- **`list-store`.** With `EXTENSION_SIGN_IN_LIST_MODE` `object`, AccountLive keeps an empty extension
+  sign-in list in SQLite (`sign_in_list`, 1 row) for 24 h, so a list after an eviction or a
+  hibernation does not read D1. Each sign-in notice clears it, and a poll of a waiting request that
+  the list does not show clears it too. The cut is off in production and on in env.test. See
+  [Stored empty list](extension-sign-in.md#stored-empty-list).
 
 `apps/auth-api/scripts/truth-add-back-cuts-e2e.ts` (`bun run test:truth-add-back-cuts`) runs the same
 checks with the cuts on and off. With the cuts on, a warm ticket makes no main D1 read and an open
@@ -617,8 +622,8 @@ is not `off` and `HOST_STATE` is bound.
 
 | Mode | Behavior |
 | --- | --- |
-| `off` | All environments. The role checks read D1 as before, with the same queries. |
-| `compare` | The role check reads D1 and gives the D1 answer. After the response, the Worker asks the object and counts the result. |
+| `off` | `env.test` and `env.preview`. The role checks read D1 as before, with the same queries. |
+| `compare` | Production. The role check reads D1 and gives the D1 answer. After the response, the Worker asks the object and counts the result. |
 | `read` | The role check reads the object. It does not read D1 and never falls back to D1. |
 
 ### Reads that move
@@ -676,8 +681,22 @@ the next role check syncs it inline or refuses.
 The counters go to the host counter rows (`host_truth_differences`, or the counter sink) with the
 prefix `membership.`:
 
-- `membership.compare.<kind>`: `same`, `missing`, `extra`, `diff.id`, `diff.role`, `unsynced`,
-  `stale`, `slow`, `failed`.
+- `membership.compare.<kind>`: `same`, `missing`, `missing.lag`, `missing.new`, `extra`,
+  `extra.lag`, `extra.new`, `diff.id`, `diff.role`, `unsynced`, `stale`, `slow`, `failed`.
+  - When the object and the request D1 read do not agree on the membership (`extra` or `missing`),
+    the compare reads the row from the D1 primary (any status) before it counts.
+  - `extra.lag`: the primary row is active and is the same as the object. The request read a
+    replica that was late.
+  - `extra.new`: the primary row was removed less than 60 s ago. In `compare`, the writer syncs the
+    object in `waitUntil`, so a role check soon after a removal can come before the sync.
+  - `extra`: all other cases, which include a row that the primary does not have.
+  - `missing.lag`: the primary row is not active. The request read a
+    replica that was late, and the object is correct.
+  - `missing.new`: the primary row is active and changed less than 60 s ago. In `compare`, the
+    writer syncs the object in `waitUntil`. In `read`, a membership change syncs the object before
+    the response (`hostChanged` gives `revoking`), so this race does not occur.
+  - `missing`: all other cases, and also a failed primary read. In `read`, this member gets 403.
+  - The gate to `read` is 2 days with `extra` 0, `missing` 0 and no `diff.*`.
 - `membership.read.object`, `membership.read.cache`, `membership.read.unavailable`.
 - `membership.members.object`, `membership.members.unavailable` (the `members` add-back cut).
 
